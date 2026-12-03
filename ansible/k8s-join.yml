@@ -1,0 +1,48 @@
+---
+# ============================================================
+# k8s-join.yml
+# Join all worker nodes to the cluster
+# Run AFTER k8s-init.yml
+# Run: ansible-playbook -i inventory.ini k8s-join.yml
+# ============================================================
+
+- name: Join worker nodes to the Kubernetes cluster
+  hosts: k8s_workers
+  become: yes
+
+  tasks:
+
+    - name: Check if already joined
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+    - name: Copy join command to workers
+      ansible.builtin.copy:
+        src: /tmp/kubeadm_join_cmd
+        dest: /tmp/kubeadm_join_cmd
+        mode: '0755'
+      when: not kubelet_conf.stat.exists
+
+    - name: Execute kubeadm join
+      ansible.builtin.command: bash /tmp/kubeadm_join_cmd
+      when: not kubelet_conf.stat.exists
+
+- name: Verify all nodes joined
+  hosts: k8s_masters
+  become: yes
+
+  tasks:
+    - name: Wait for all nodes Ready
+      ansible.builtin.command: kubectl get nodes
+      become_user: ubuntu
+      environment:
+        KUBECONFIG: /home/ubuntu/.kube/config
+      register: nodes
+      until: nodes.stdout.count('Ready') == (groups['k8s_all'] | length)
+      retries: 15
+      delay: 10
+
+    - name: Final cluster status
+      ansible.builtin.debug:
+        msg: "{{ nodes.stdout_lines }}"

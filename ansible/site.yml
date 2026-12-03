@@ -1,0 +1,15 @@
+---
+# ============================================================
+# site.yml — Master playbook: full K8s cluster setup
+# Run everything in one command:
+#   ansible-playbook -i inventory.ini site.yml
+# ============================================================
+
+- name: "Step 1 — Prerequisites on all nodes"
+  import_playbook: k8s-prereqs.yml
+
+- name: "Step 2 — Initialize control plane"
+  import_playbook: k8s-init.yml
+
+- name: "Step 3 — Join worker nodes"
+  import_playbook: k8s-join.yml
