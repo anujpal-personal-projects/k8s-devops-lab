@@ -14,6 +14,21 @@
 
   tasks:
 
+    # ── Hostname & /etc/hosts ─────────────────────────────────
+    - name: Set hostname on each node
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Add all cluster nodes to /etc/hosts
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        block: |
+          {{ hostvars['k8s-master']['ansible_host'] }} k8s-master
+          {{ hostvars['k8s-worker-1']['ansible_host'] }} k8s-worker-1
+          {{ hostvars['k8s-worker-2']['ansible_host'] }} k8s-worker-2
+        marker: "# {mark} ANSIBLE K8S HOSTS"
+
+    # ── Required packages ────────────────────────────────────
     - name: Install required packages
       ansible.builtin.dnf:
         name:
@@ -25,6 +40,7 @@
           - ipset
         state: present
 
+    # ── Disable swap ─────────────────────────────────────────
     - name: Disable swap (runtime)
       ansible.builtin.command: swapoff -a
       changed_when: false
@@ -35,6 +51,7 @@
         regexp: '^([^#].*\sswap\s.*)$'
         replace: '# \1'
 
+    # ── Kernel modules ───────────────────────────────────────
     - name: Load kernel modules
       ansible.builtin.shell: |
         modprobe overlay
@@ -46,6 +63,7 @@
         dest: /etc/modules-load.d/k8s.conf
         content: "overlay\nbr_netfilter\n"
 
+    # ── Sysctl (network settings for K8s) ───────────────────
     - name: Set sysctl params for K8s networking
       ansible.builtin.copy:
         dest: /etc/sysctl.d/k8s.conf
@@ -58,6 +76,7 @@
       ansible.builtin.command: sysctl --system
       changed_when: false
 
+    # ── containerd ───────────────────────────────────────────
     - name: Add Docker CE repo (for containerd.io)
       ansible.builtin.shell: |
         dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
@@ -76,6 +95,13 @@
       args:
         creates: /etc/containerd/config.toml
 
+    - name: Remove disabled_plugins line from containerd config (enables CRI)
+      ansible.builtin.lineinfile:
+        path: /etc/containerd/config.toml
+        regexp: '^\s*disabled_plugins\s*=.*'
+        state: absent
+      notify: restart containerd
+
     - name: Enable SystemdCgroup in containerd
       ansible.builtin.replace:
         path: /etc/containerd/config.toml
@@ -89,6 +115,7 @@
         state: started
         enabled: yes
 
+    # ── Kubernetes packages ──────────────────────────────────
     - name: Add Kubernetes yum repository
       ansible.builtin.copy:
         dest: /etc/yum.repos.d/kubernetes.repo
