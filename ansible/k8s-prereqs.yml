@@ -23,7 +23,6 @@
           - socat
           - conntrack
           - ipset
-          - tc
         state: present
 
     - name: Disable swap (runtime)
