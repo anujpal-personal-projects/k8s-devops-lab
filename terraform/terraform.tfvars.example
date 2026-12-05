@@ -1,12 +1,24 @@
 # Copy this file to terraform.tfvars and fill in your values
 # terraform.tfvars is gitignored — never commit real values!
+#
+# This lab uses the EXISTING default AWS VPC (172.31.0.0/16) in ap-south-1.
+# No new VPC is created — K8s nodes join the same network as your control machine.
 
-aws_region           = "us-east-1"
-vpc_cidr             = "10.0.0.0/16"
-subnet_cidr          = "10.0.1.0/24"
-my_ip_cidr           = "YOUR_PUBLIC_IP/32"   # curl ifconfig.me
-key_name             = "k8s-lab-key"
-public_key_path      = "~/.ssh/k8s-lab.pem.pub"
+aws_region = "ap-south-1"   # Mumbai — change if using a different region
+
+# my_ip_cidr: CIDR of your control machine's subnet
+#   - If running from devops-training-server (172.31.7.172):
+#       use the subnet CIDR: "172.31.0.0/20"
+#   - If running from your laptop:
+#       run: curl ifconfig.me  → use "YOUR_IP/32"
+my_ip_cidr = "172.31.0.0/20"
+
+# SSH key pair
+#   Generate on your control machine: ssh-keygen -t rsa -b 4096 -f ~/.ssh/k8s-lab.pem -N ""
+key_name        = "k8s-lab-key"
+public_key_path = "~/.ssh/k8s-lab.pem.pub"
+
+# Instance types (RHEL 9 — minimum t3.medium for K8s)
 master_instance_type = "t3.medium"
 worker_instance_type = "t3.medium"
 worker_count         = 2
