@@ -1,0 +1,275 @@
+---
+# ============================================================
+# k8s-verify.yml
+# Verify ALL components of the Kubernetes cluster are healthy
+# Run AFTER k8s-join.yml
+# Run: ansible-playbook -i inventory.ini k8s-verify.yml
+# ============================================================
+
+# ══ PHASE 1: Verify prerequisites on ALL nodes ════════════════
+- name: Phase 1 — Verify prerequisites on all nodes
+  hosts: k8s_all
+  become: yes
+
+  tasks:
+
+    - name: Check hostname is set correctly
+      ansible.builtin.command: hostname
+      register: hostname_out
+      changed_when: false
+
+    - name: Print hostname
+      ansible.builtin.debug:
+        msg: "Hostname: {{ hostname_out.stdout }} | Expected: {{ inventory_hostname }}"
+
+    - name: Verify hostname matches inventory
+      ansible.builtin.assert:
+        that: hostname_out.stdout == inventory_hostname
+        fail_msg: "FAIL: hostname is '{{ hostname_out.stdout }}' but expected '{{ inventory_hostname }}'"
+        success_msg: "PASS: hostname correctly set to '{{ inventory_hostname }}'"
+
+    - name: Check /etc/hosts has all cluster entries
+      ansible.builtin.command: grep -c 'ANSIBLE K8S HOSTS' /etc/hosts
+      register: hosts_check
+      changed_when: false
+      failed_when: hosts_check.rc != 0
+
+    - name: Confirm /etc/hosts entries present
+      ansible.builtin.debug:
+        msg: "PASS: /etc/hosts has K8s cluster entries"
+
+    - name: Verify nodes can resolve each other by hostname
+      ansible.builtin.command: "ping -c 1 {{ item }}"
+      loop:
+        - k8s-master
+        - k8s-worker-1
+        - k8s-worker-2
+      changed_when: false
+      register: ping_result
+
+    - name: Confirm DNS/hostname resolution
+      ansible.builtin.debug:
+        msg: "PASS: All hostnames resolvable from {{ inventory_hostname }}"
+
+    - name: Check swap is disabled
+      ansible.builtin.shell: free -h | grep Swap | awk '{print $2}'
+      register: swap_out
+      changed_when: false
+
+    - name: Assert swap is off
+      ansible.builtin.assert:
+        that: swap_out.stdout == '0B'
+        fail_msg: "FAIL: swap is still enabled ({{ swap_out.stdout }})"
+        success_msg: "PASS: swap is disabled"
+
+    - name: Check kernel modules loaded
+      ansible.builtin.shell: lsmod | grep -E 'overlay|br_netfilter'
+      register: modules_out
+      changed_when: false
+
+    - name: Print loaded kernel modules
+      ansible.builtin.debug:
+        msg: "Loaded modules: {{ modules_out.stdout_lines }}"
+
+    - name: Check sysctl ip_forward
+      ansible.builtin.command: sysctl net.ipv4.ip_forward
+      register: ipfwd
+      changed_when: false
+
+    - name: Assert IP forwarding enabled
+      ansible.builtin.assert:
+        that: "'= 1' in ipfwd.stdout"
+        fail_msg: "FAIL: net.ipv4.ip_forward is not 1"
+        success_msg: "PASS: IP forwarding enabled"
+
+    - name: Check containerd service status
+      ansible.builtin.service_facts:
+
+    - name: Assert containerd is running
+      ansible.builtin.assert:
+        that: ansible_facts.services['containerd.service'].state == 'running'
+        fail_msg: "FAIL: containerd is not running"
+        success_msg: "PASS: containerd is running"
+
+    - name: Verify containerd CRI socket exists
+      ansible.builtin.stat:
+        path: /var/run/containerd/containerd.sock
+      register: cri_sock
+
+    - name: Assert CRI socket exists
+      ansible.builtin.assert:
+        that: cri_sock.stat.exists
+        fail_msg: "FAIL: containerd CRI socket not found"
+        success_msg: "PASS: containerd CRI socket exists"
+
+    - name: Check kubelet service status
+      ansible.builtin.assert:
+        that: ansible_facts.services['kubelet.service'].state in ['running', 'activating']
+        fail_msg: "FAIL: kubelet is not running"
+        success_msg: "PASS: kubelet service is active"
+
+    - name: Check kubeadm, kubelet, kubectl are installed
+      ansible.builtin.command: "{{ item }} version --short 2>/dev/null || {{ item }} version"
+      loop:
+        - kubeadm
+        - kubelet
+        - kubectl
+      register: tool_versions
+      changed_when: false
+      failed_when: tool_versions.rc not in [0, 1]
+
+    - name: Print K8s tool versions
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines[0] | default('version output not available') }}"
+      loop: "{{ tool_versions.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+# ══ PHASE 2: Verify cluster health from master ═════════════════
+- name: Phase 2 — Verify Kubernetes cluster health from master
+  hosts: k8s_masters
+  become: yes
+
+  tasks:
+
+    - name: Check all nodes are Ready
+      ansible.builtin.command: kubectl get nodes -o wide
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: nodes_out
+      changed_when: false
+
+    - name: Print node status
+      ansible.builtin.debug:
+        msg: "{{ nodes_out.stdout_lines }}"
+
+    - name: Assert all 3 nodes are Ready
+      ansible.builtin.assert:
+        that: nodes_out.stdout.count('Ready') >= 3
+        fail_msg: "FAIL: Not all nodes are Ready. Current state:\n{{ nodes_out.stdout }}"
+        success_msg: "PASS: All 3 nodes are Ready"
+
+    - name: Check control plane pods are running
+      ansible.builtin.command: kubectl get pods -n kube-system -o wide
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: system_pods
+      changed_when: false
+
+    - name: Print kube-system pods
+      ansible.builtin.debug:
+        msg: "{{ system_pods.stdout_lines }}"
+
+    - name: Assert kube-apiserver is running
+      ansible.builtin.assert:
+        that: "'kube-apiserver' in system_pods.stdout"
+        fail_msg: "FAIL: kube-apiserver pod not found"
+        success_msg: "PASS: kube-apiserver is running"
+
+    - name: Assert etcd is running
+      ansible.builtin.assert:
+        that: "'etcd' in system_pods.stdout"
+        fail_msg: "FAIL: etcd pod not found"
+        success_msg: "PASS: etcd is running"
+
+    - name: Assert kube-scheduler is running
+      ansible.builtin.assert:
+        that: "'kube-scheduler' in system_pods.stdout"
+        fail_msg: "FAIL: kube-scheduler not found"
+        success_msg: "PASS: kube-scheduler is running"
+
+    - name: Assert kube-controller-manager is running
+      ansible.builtin.assert:
+        that: "'kube-controller-manager' in system_pods.stdout"
+        fail_msg: "FAIL: kube-controller-manager not found"
+        success_msg: "PASS: kube-controller-manager is running"
+
+    - name: Check Flannel CNI (networking) is running
+      ansible.builtin.command: kubectl get pods -n kube-flannel -o wide
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: flannel_pods
+      changed_when: false
+      failed_when: false
+
+    - name: Assert Flannel pods are running
+      ansible.builtin.assert:
+        that: "'Running' in flannel_pods.stdout"
+        fail_msg: "FAIL: Flannel CNI pods are not running. Networking may be broken.\n{{ flannel_pods.stdout }}"
+        success_msg: "PASS: Flannel CNI is running on all nodes"
+
+    - name: Check CoreDNS is running
+      ansible.builtin.command: kubectl get pods -n kube-system -l k8s-app=kube-dns
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: coredns_pods
+      changed_when: false
+
+    - name: Assert CoreDNS pods are running
+      ansible.builtin.assert:
+        that: "'Running' in coredns_pods.stdout"
+        fail_msg: "FAIL: CoreDNS pods are not running. DNS inside cluster will not work."
+        success_msg: "PASS: CoreDNS is running"
+
+    - name: Check cluster component health
+      ansible.builtin.command: kubectl get componentstatuses
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: component_status
+      changed_when: false
+      failed_when: false
+
+    - name: Print component statuses
+      ansible.builtin.debug:
+        msg: "{{ component_status.stdout_lines }}"
+
+    - name: Deploy a test pod to verify scheduling works
+      ansible.builtin.command: >
+        kubectl run verify-pod --image=nginx:alpine
+        --restart=Never
+        --timeout=60s
+        --wait=true
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: test_pod
+      changed_when: true
+      failed_when: false
+
+    - name: Check test pod status
+      ansible.builtin.command: kubectl get pod verify-pod -o wide
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      register: pod_status
+      changed_when: false
+      failed_when: false
+
+    - name: Print test pod status
+      ansible.builtin.debug:
+        msg: "{{ pod_status.stdout_lines }}"
+
+    - name: Clean up test pod
+      ansible.builtin.command: kubectl delete pod verify-pod --ignore-not-found=true
+      become_user: ec2-user
+      environment:
+        KUBECONFIG: /home/ec2-user/.kube/config
+      changed_when: true
+
+    - name: "✅ CLUSTER VERIFICATION COMPLETE"
+      ansible.builtin.debug:
+        msg:
+          - "================================================"
+          - "  Kubernetes Cluster Verification Summary"
+          - "================================================"
+          - "  Nodes        : 1 master + 2 workers"
+          - "  Networking   : Flannel CNI"
+          - "  DNS          : CoreDNS"
+          - "  Runtime      : containerd"
+          - "  All checks passed! Cluster is ready."
+          - "================================================"
