@@ -1,5 +1,8 @@
 # ============================================================
 # main.tf — Provision K8s cluster nodes on AWS
+# Region: ap-south-1 (Mumbai)
+# VPC: uses existing default VPC — no new VPC created
+# OS: RHEL 9 (Red Hat Enterprise Linux)
 # Usage: terraform init && terraform plan && terraform apply
 # ============================================================
 
@@ -18,58 +21,42 @@ provider "aws" {
 }
 
 # ------------------------------------------------------------
-# Data: latest Ubuntu 22.04 LTS AMI
+# Data: Latest RHEL 9 AMI (Red Hat official)
 # ------------------------------------------------------------
-data "aws_ami" "ubuntu" {
+data "aws_ami" "rhel9" {
   most_recent = true
-  owners      = ["099720109477"] # Canonical
+  owners      = ["309956199498"] # Red Hat Inc
 
   filter {
     name   = "name"
-    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
+    values = ["RHEL-9.*_HVM-*-x86_64-*"]
   }
 
   filter {
     name   = "virtualization-type"
     values = ["hvm"]
   }
-}
 
-# ------------------------------------------------------------
-# VPC & Networking
-# ------------------------------------------------------------
-resource "aws_vpc" "k8s" {
-  cidr_block           = var.vpc_cidr
-  enable_dns_hostnames = true
-  enable_dns_support   = true
-  tags = { Name = "k8s-lab-vpc", ManagedBy = "terraform" }
-}
-
-resource "aws_internet_gateway" "k8s" {
-  vpc_id = aws_vpc.k8s.id
-  tags   = { Name = "k8s-lab-igw" }
-}
-
-resource "aws_subnet" "k8s_public" {
-  vpc_id                  = aws_vpc.k8s.id
-  cidr_block              = var.subnet_cidr
-  availability_zone       = "${var.aws_region}a"
-  map_public_ip_on_launch = true
-  tags = { Name = "k8s-lab-public-subnet" }
-}
-
-resource "aws_route_table" "k8s" {
-  vpc_id = aws_vpc.k8s.id
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.k8s.id
+  filter {
+    name   = "state"
+    values = ["available"]
   }
-  tags = { Name = "k8s-lab-rt" }
 }
 
-resource "aws_route_table_association" "k8s" {
-  subnet_id      = aws_subnet.k8s_public.id
-  route_table_id = aws_route_table.k8s.id
+# ------------------------------------------------------------
+# Data: Existing Default VPC (172.31.0.0/16)
+# No new VPC created — reuse the existing default VPC
+# so that the control machine (devops-training-server) can
+# reach the K8s nodes via private IP without any VPC peering.
+# ------------------------------------------------------------
+data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnet" "default" {
+  vpc_id            = data.aws_vpc.default.id
+  availability_zone = "${var.aws_region}a"
+  default_for_az    = true
 }
 
 # ------------------------------------------------------------
@@ -78,45 +65,61 @@ resource "aws_route_table_association" "k8s" {
 resource "aws_security_group" "k8s" {
   name        = "k8s-cluster-sg"
   description = "Security group for Kubernetes cluster nodes"
-  vpc_id      = aws_vpc.k8s.id
+  vpc_id      = data.aws_vpc.default.id
 
   ingress {
-    description = "SSH"
-    from_port   = 22; to_port = 22; protocol = "tcp"
+    description = "SSH from control machine subnet (172.31.0.0/20)"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
     cidr_blocks = [var.my_ip_cidr]
   }
   ingress {
     description = "K8s API server"
-    from_port   = 6443; to_port = 6443; protocol = "tcp"
-    cidr_blocks = [var.my_ip_cidr, var.vpc_cidr]
+    from_port   = 6443
+    to_port     = 6443
+    protocol    = "tcp"
+    cidr_blocks = [var.my_ip_cidr]
   }
   ingress {
     description = "etcd"
-    from_port   = 2379; to_port = 2380; protocol = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    from_port   = 2379
+    to_port     = 2380
+    protocol    = "tcp"
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
   ingress {
-    description = "kubelet"
-    from_port   = 10250; to_port = 10255; protocol = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    description = "kubelet API"
+    from_port   = 10250
+    to_port     = 10255
+    protocol    = "tcp"
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
   ingress {
     description = "Flannel VXLAN"
-    from_port   = 8472; to_port = 8472; protocol = "udp"
-    cidr_blocks = [var.vpc_cidr]
+    from_port   = 8472
+    to_port     = 8472
+    protocol    = "udp"
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
   ingress {
     description = "NodePort services"
-    from_port   = 30000; to_port = 32767; protocol = "tcp"
+    from_port   = 30000
+    to_port     = 32767
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
   ingress {
-    description = "All intra-cluster"
-    from_port   = 0; to_port = 0; protocol = "-1"
+    description = "All intra-cluster traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
     self        = true
   }
   egress {
-    from_port   = 0; to_port = 0; protocol = "-1"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
 
@@ -132,12 +135,12 @@ resource "aws_key_pair" "k8s_lab" {
 }
 
 # ------------------------------------------------------------
-# EC2: Master Node
+# EC2: Master Node (RHEL 9, t3.medium)
 # ------------------------------------------------------------
 resource "aws_instance" "k8s_master" {
-  ami                    = data.aws_ami.ubuntu.id
+  ami                    = data.aws_ami.rhel9.id
   instance_type          = var.master_instance_type
-  subnet_id              = aws_subnet.k8s_public.id
+  subnet_id              = data.aws_subnet.default.id
   vpc_security_group_ids = [aws_security_group.k8s.id]
   key_name               = aws_key_pair.k8s_lab.key_name
 
@@ -147,19 +150,22 @@ resource "aws_instance" "k8s_master" {
   }
 
   tags = {
-    Name = "k8s-master"; Role = "master"
-    ManagedBy = "terraform"; Project = "k8s-devops-lab"
+    Name      = "k8s-master"
+    Role      = "master"
+    OS        = "RHEL-9"
+    ManagedBy = "terraform"
+    Project   = "k8s-devops-lab"
   }
 }
 
 # ------------------------------------------------------------
-# EC2: Worker Nodes
+# EC2: Worker Nodes (RHEL 9, t3.medium)
 # ------------------------------------------------------------
 resource "aws_instance" "k8s_workers" {
   count                  = var.worker_count
-  ami                    = data.aws_ami.ubuntu.id
+  ami                    = data.aws_ami.rhel9.id
   instance_type          = var.worker_instance_type
-  subnet_id              = aws_subnet.k8s_public.id
+  subnet_id              = data.aws_subnet.default.id
   vpc_security_group_ids = [aws_security_group.k8s.id]
   key_name               = aws_key_pair.k8s_lab.key_name
 
@@ -169,7 +175,10 @@ resource "aws_instance" "k8s_workers" {
   }
 
   tags = {
-    Name = "k8s-worker-${count.index + 1}"; Role = "worker"
-    ManagedBy = "terraform"; Project = "k8s-devops-lab"
+    Name      = "k8s-worker-${count.index + 1}"
+    Role      = "worker"
+    OS        = "RHEL-9"
+    ManagedBy = "terraform"
+    Project   = "k8s-devops-lab"
   }
 }
