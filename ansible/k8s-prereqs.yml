@@ -28,6 +28,27 @@
           {{ hostvars['k8s-worker-2']['ansible_host'] }} k8s-worker-2
         marker: "# {mark} ANSIBLE K8S HOSTS"
 
+    # ── SELinux (RHEL 9 specific — must be permissive for K8s) ──
+    - name: Set SELinux to permissive mode (runtime)
+      ansible.builtin.command: setenforce 0
+      changed_when: false
+      failed_when: false
+
+    - name: Set SELinux to permissive mode (permanent)
+      ansible.builtin.replace:
+        path: /etc/selinux/config
+        regexp: '^SELINUX=enforcing'
+        replace: 'SELINUX=permissive'
+
+    - name: Verify SELinux is permissive
+      ansible.builtin.command: getenforce
+      register: selinux_status
+      changed_when: false
+
+    - name: Print SELinux status
+      ansible.builtin.debug:
+        msg: "SELinux status on {{ inventory_hostname }}: {{ selinux_status.stdout }}"
+
     # ── Required packages ────────────────────────────────────
     - name: Install required packages
       ansible.builtin.dnf:
