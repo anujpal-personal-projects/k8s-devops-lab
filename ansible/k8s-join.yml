@@ -2,6 +2,7 @@
 # ============================================================
 # k8s-join.yml
 # Join all worker nodes to the cluster
+# OS: RHEL 9 on AWS (ec2-user)
 # Run AFTER k8s-init.yml
 # Run: ansible-playbook -i inventory.ini k8s-join.yml
 # ============================================================
@@ -35,9 +36,9 @@
   tasks:
     - name: Wait for all nodes Ready
       ansible.builtin.command: kubectl get nodes
-      become_user: ubuntu
+      become_user: ec2-user
       environment:
-        KUBECONFIG: /home/ubuntu/.kube/config
+        KUBECONFIG: /home/ec2-user/.kube/config
       register: nodes
       until: nodes.stdout.count('Ready') == (groups['k8s_all'] | length)
       retries: 15
