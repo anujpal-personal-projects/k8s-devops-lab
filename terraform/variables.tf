@@ -1,29 +1,20 @@
 # ============================================================
 # variables.tf — All configurable inputs
+# Region: ap-south-1 (Mumbai)
+# Note: vpc_cidr and subnet_cidr removed — using existing
+#       default VPC (172.31.0.0/16) instead of creating one.
 # ============================================================
 
 variable "aws_region" {
   description = "AWS region to deploy into"
   type        = string
-  default     = "us-east-1"
-}
-
-variable "vpc_cidr" {
-  description = "CIDR block for the VPC"
-  type        = string
-  default     = "10.0.0.0/16"
-}
-
-variable "subnet_cidr" {
-  description = "CIDR block for the public subnet"
-  type        = string
-  default     = "10.0.1.0/24"
+  default     = "ap-south-1"
 }
 
 variable "my_ip_cidr" {
-  description = "Your public IP in CIDR notation (e.g. 203.0.113.5/32) — restricts SSH & API access"
+  description = "CIDR of your control machine's subnet — allows SSH and K8s API access. Use 172.31.0.0/20 when running from devops-training-server, or YOUR_IP/32 from laptop."
   type        = string
-  # Find your IP: curl ifconfig.me
+  default     = "172.31.0.0/20"
 }
 
 variable "key_name" {
@@ -39,7 +30,7 @@ variable "public_key_path" {
 }
 
 variable "master_instance_type" {
-  description = "EC2 instance type for the K8s master node"
+  description = "EC2 instance type for the K8s master node (minimum t3.medium for K8s)"
   type        = string
   default     = "t3.medium"
 }
